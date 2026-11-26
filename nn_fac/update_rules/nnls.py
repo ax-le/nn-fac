@@ -10,6 +10,7 @@ import tensorly as tl
 import time
 
 import nn_fac.utils.errors as err
+from nn_fac.utils.normalize_wh import l1_normalize
 
 ########################################
 # High-level functions
@@ -117,7 +118,7 @@ def hals_nnls(in_data, in_U, in_V, maxiter=100, sparsity_coefficient = None, nor
     maxiter : int           — maximum number of passes
     sparsity_coefficient : float or None
         L1 penalty coefficient; None means no sparsity.
-    normalize : bool  — normalise each row of V after each update
+    normalize : bool  — normalise each row of V after each update (l1 : the row sums to 1)
     nonzero   : bool  — raise if any row of V becomes zero
     hals_inner_tol : float
         Stop early when the cumulative squared update is below this threshold.
@@ -167,7 +168,7 @@ def compute_hals_nnls(V, UtM, UtU, maxiter=100, sparsity_coefficient = None, nor
     maxiter : int           — maximum number of passes
     sparsity_coefficient : float or None
         L1 penalty coefficient; None means no sparsity.
-    normalize : bool  — normalise each row of V after each update
+    normalize : bool  — normalise each row of V after each update (l1 : the row sums to 1)
     nonzero   : bool  — raise if any row of V becomes zero
     hals_inner_tol : float
         Stop early when the cumulative squared update is below this threshold.
@@ -219,6 +220,8 @@ def one_step_hals_nnls(V, UtM, UtU, sparsity_coefficient = None, normalize = Fal
         if zero_diag[k]:
             if nonzero:
                 raise err.ZeroColumnWhenUnautorized(f"A column {k} of U (in the nnls update) is zero with nonzero condition")
+            if normalize: # The row doesn't contribute to the reconstruction and isn't updated, but must still satisfy the normalization constraint
+                V[k,:] = l1_normalize(V[k,:])
             continue
         old_Vk = tl.copy(V[k,:])
         V[k,:] = columnwise_nnls(V, UtM, UtU, k, sparsity_coefficient=sparsity_coefficient, normalize=normalize, nonzero=nonzero)
@@ -246,7 +249,7 @@ def columnwise_nnls(V, UtM, UtU, k, sparsity_coefficient=None, normalize=False, 
     sparsity_coefficient : float or None
         L1 penalty coefficient. None means no sparsity.
     normalize : bool
-        Normalise the updated row to unit norm. Default: False.
+        Normalise the updated row so that its coefficients sum to 1 (l1 norm, the row being nonnegative). Default: False.
     nonzero : bool
         Replace a zero row with a small uniform vector. Default: False.
 
@@ -270,12 +273,7 @@ def columnwise_nnls(V, UtM, UtU, k, sparsity_coefficient=None, normalize=False, 
         updated_col = 1e-10 * tl.ones(n, **tl.context(V))
 
     if normalize:
-        norm = tl.norm(updated_col)
-        if norm != 0:
-            updated_col /= norm
-        else:
-            sqrt_n = 1 / n ** (1 / 2)
-            updated_col = sqrt_n * tl.ones(n, **tl.context(V))
+        updated_col = l1_normalize(updated_col)
 
     assert len(updated_col.shape) == 1, f"Updated column has shape {updated_col.shape}, expected a 1D array."
     assert updated_col.shape[0] == n, f"Updated column has shape {updated_col.shape}, expected ({n},)"
@@ -320,7 +318,7 @@ def hals_nnls_acc(in_data, in_U, in_V, maxiter=500, alpha=0.5, delta=0.01,
     sparsity_coefficient : float or None
         L1 penalty coefficient. None means no sparsity. Default: None.
     normalize : bool
-        Normalise each row of V after each update. Default: False.
+        Normalise each row of V after each update (l1 : the row sums to 1). Default: False.
     nonzero : bool
         Raise if any row of V becomes zero. Default: False.
 
@@ -439,7 +437,7 @@ def hals_coupling_nnls_acc(in_data, in_U, in_V, Vtarget, mu,
     delta : float in [0, 1]
         Early-stop threshold. Default: 0.01.
     normalize : bool
-        Normalise each row of V after each update. Default: False.
+        Normalise each row of V after each update (l1 : the row sums to 1). Default: False.
     nonzero : bool
         Raise if any row of V becomes zero. Default: False.
 
@@ -547,17 +545,14 @@ def one_step_hals_coupling_nnls(V, UtM, UtU, Vtarget, mu, normalize=False, nonze
         if UtU[k, k] == 0:
             if nonzero:
                 raise err.ZeroColumnWhenUnautorized(f"A column {k} of U (in the coupling nnls update) is zero with nonzero condition")
+            if normalize:
+                V[k,:] = l1_normalize(V[k,:])
             continue
         deltaV = tl.clip((UtM[k,:] - UtU[k,:]@V + mu*(Vtarget[k,:] - V[k,:])) / (UtU[k,k] + mu), a_min=-V[k,:])
         V[k,:] = V[k,:] + deltaV
         if nonzero and (V[k,:] == 0).all():
             V[k,:] = 1e-16 * tl.max(V)
         if normalize:
-            norm = tl.norm(V[k,:])
-            if norm != 0:
-                V[k,:] /= norm
-            else:
-                sqrt_n = 1 / n ** (1/2)
-                V[k,:] = sqrt_n * tl.ones(n, **tl.context(V))
+            V[k,:] = l1_normalize(V[k,:])
         nodelta += tl.dot(deltaV, tl.transpose(deltaV))
     return V, nodelta

@@ -18,13 +18,14 @@ import nn_fac.update_rules.mu as mu
 import nn_fac.utils.beta_divergence as beta_div
 import nn_fac.utils.errors as err
 import nn_fac.utils.initialize_factors as init_factors
+import nn_fac.utils.normalize_wh as normalize_wh
 import nn_fac.utils.tensorly_additional_utils as tl_additional_utils
 
 def nmf(data, rank, init = "random", U_0 = None, V_0 = None, n_iter_max=100, n_stepU=100, n_stepV=100, tol=1e-8,
         update_rule = "hals", beta = 2,
         sparsity_coefficients = [None, None], fixed_modes = [False, False], normalize = [False, False],
         update_order = "UV",
-        verbose=False, return_costs=False, deterministic=False, seed=0):
+        verbose=False, return_costs=False, deterministic=False, seed=0, hals_inner_tol=1e-8, scale_init=True):
     """
     ======================================
     Nonnegative Matrix Factorization (NMF)
@@ -125,12 +126,20 @@ def nmf(data, rank, init = "random", U_0 = None, V_0 = None, n_iter_max=100, n_s
         Default: [False, False]
     normalize: List of boolean (two)
         Indicates whether the factors need to be normalized or not.
-        The normalization is a l_2 normalization on each of the rank components
+        The normalization is a l_1 normalization on each of the rank components
         (columnwise for U, linewise for V)
         Default: [False, False]
     update_order: string "UV" | "VU" | "WH" | "HW"
         The order in which the factors are updated.
         Default: "UV"
+    hals_inner_tol: float
+        Stopping criterion of the inner NNLS solvers of HALS (absolute, on the cumulative squared update of the factor).
+        Set it to 0 to always run the n_stepU / n_stepV steps.
+        Default: 1e-8
+    scale_init: boolean
+        For a non-custom initialisation : normalizes the factors to normalize and rescales the other one so that ||U_0 V_0|| = ||data||
+        (see normalize_wh.scale_init). Avoids dead components when a random initialisation is far from the scale of the data.
+        Default: True
     verbose: boolean
         Indicates whether the algorithm prints the successive
         normalized cost function values or not
@@ -209,19 +218,21 @@ def nmf(data, rank, init = "random", U_0 = None, V_0 = None, n_iter_max=100, n_s
         
     else:
         U_0, V_0 = init_factors.nmf_initialization(data, rank, init, deterministic=deterministic, seed=seed)
+        if scale_init:
+            U_0, V_0 = normalize_wh.scale_init(data, U_0, V_0, normalize if normalize else [False, False])
 
     return compute_nmf(data, rank, U_0, V_0, n_iter_max=n_iter_max, n_stepU=n_stepU, n_stepV=n_stepV, tol=tol,
                        update_rule = update_rule, beta = beta,
                        sparsity_coefficients = sparsity_coefficients, fixed_modes = fixed_modes, normalize = normalize,
                        update_order = update_order,
-                       verbose=verbose, return_costs=return_costs, deterministic=deterministic)
+                       verbose=verbose, return_costs=return_costs, deterministic=deterministic, hals_inner_tol=hals_inner_tol)
 
 # Author : Jeremy Cohen, modified by Axel Marmoret
 def compute_nmf(data, rank, U_in, V_in, n_iter_max=100, n_stepU=100, n_stepV=100, tol=1e-8,
                 update_rule = "hals", beta = 2,
                 sparsity_coefficients = [None, None], fixed_modes = [False, False], normalize = [False, False],
                 update_order = "UV",
-                verbose=False, return_costs=False, deterministic=False):
+                verbose=False, return_costs=False, deterministic=False, hals_inner_tol=1e-8):
     """
     Computation of a Nonnegative matrix factorization via
     hierarchical alternating least squares (HALS) [1],
@@ -275,7 +286,7 @@ def compute_nmf(data, rank, U_in, V_in, n_iter_max=100, n_stepU=100, n_stepV=100
         Default: []
     normalize: List of boolean (two)
         Indicates whether the factors need to be normalized or not.
-        The normalization is a l_2 normalization on each of the rank components
+        The normalization is a l_1 normalization on each of the rank components
         (columnwise for U, linewise for V)
         Default: [False, False]
     update_order: string "UV" | "VU" | "WH" | "HW"
@@ -337,7 +348,7 @@ def compute_nmf(data, rank, U_in, V_in, n_iter_max=100, n_stepU=100, n_stepV=100
 
         # One pass of least squares on each updated mode
         U, V, cost = one_nmf_step(data, rank, U, V, n_stepU, n_stepV, norm_data, update_rule, beta,
-                                  sparsity_coefficients, fixed_modes, normalize, deterministic, update_order)
+                                  sparsity_coefficients, fixed_modes, normalize, deterministic, update_order, hals_inner_tol)
 
         toc.append(time.time() - tic)
 
@@ -368,7 +379,7 @@ def compute_nmf(data, rank, U_in, V_in, n_iter_max=100, n_stepU=100, n_stepV=100
 
 
 def one_nmf_step(data, rank, U_in, V_in, n_stepU, n_stepV, norm_data, update_rule, beta,
-                 sparsity_coefficients, fixed_modes, normalize, deterministic, update_order):
+                 sparsity_coefficients, fixed_modes, normalize, deterministic, update_order, hals_inner_tol=1e-8):
     """
     One pass of updates for each factor in NMF
     Update the factors by solving a nonnegative least squares problem per mode
@@ -411,7 +422,7 @@ def one_nmf_step(data, rank, U_in, V_in, n_stepU, n_stepV, norm_data, update_rul
         Has to be set not to update a factor, 0 and 1 for U and V respectively
     normalize: List of boolean (two)
         A boolean whereas the factors need to be normalized.
-        The normalization is a l_2 normalization on each of the rank components
+        The normalization is a l_1 normalization on each of the rank components
         (columnwise for U, linewise for V)
     deterministic: boolean
         Whether or not the NMF should be computed determinstically (True) or not (False).
@@ -444,7 +455,7 @@ def one_nmf_step(data, rank, U_in, V_in, n_stepU, n_stepV, norm_data, update_rul
     def U_update(data, U, V, n_iter, update_rule, beta, sparsity_coefficients, normalize, deterministic):
         match update_rule:
             case "hals":
-                tmp_U = nnls.switch_alternate_hals(data, U, V, "U", maxiter=n_iter, sparsity_coefficient = sparsity_coefficients[0], normalize = normalize[0], nonzero = False, hals_inner_tol=1e-8)
+                tmp_U = nnls.switch_alternate_hals(data, U, V, "U", maxiter=n_iter, sparsity_coefficient = sparsity_coefficients[0], normalize = normalize[0], nonzero = False, hals_inner_tol=hals_inner_tol)
 
             case "hals_acc":
                 # switch_alternate_hals_acc already returns the updated factor directly
@@ -455,7 +466,7 @@ def one_nmf_step(data, rank, U_in, V_in, n_stepU, n_stepV, norm_data, update_rul
                                             deterministic = deterministic)
             
             case "mu":
-                tmp_U = mu.switch_alternate_mu(data, U, V, beta, "U") #mu.mu_betadivmin(U, V, data, beta)
+                tmp_U = mu.switch_alternate_mu(data, U, V, beta, "U", normalize = normalize[0]) #mu.mu_betadivmin(U, V, data, beta)
 
             case _:
                 raise err.InvalidArgumentValue(f"Invalid update rule: {update_rule}") from None
@@ -466,7 +477,7 @@ def one_nmf_step(data, rank, U_in, V_in, n_stepU, n_stepV, norm_data, update_rul
         match update_rule:
             case "hals":
                 # sparsity and normalize index 1 corresponds to V (index 0 is for U)
-                tmp_V = nnls.switch_alternate_hals(data, U, V, "V", maxiter=n_iter, sparsity_coefficient = sparsity_coefficients[1], normalize = normalize[1], nonzero = False, hals_inner_tol=1e-8)
+                tmp_V = nnls.switch_alternate_hals(data, U, V, "V", maxiter=n_iter, sparsity_coefficient = sparsity_coefficients[1], normalize = normalize[1], nonzero = False, hals_inner_tol=hals_inner_tol)
 
             case "hals_acc":
                 # U is the *current* fixed factor (possibly updated earlier this step);
@@ -476,7 +487,7 @@ def one_nmf_step(data, rank, U_in, V_in, n_stepU, n_stepV, norm_data, update_rul
                                             deterministic = deterministic)
             
             case "mu":
-                tmp_V = mu.switch_alternate_mu(data, U, V, beta, "V")
+                tmp_V = mu.switch_alternate_mu(data, U, V, beta, "V", normalize = normalize[1])
 
             case _:
                 raise err.InvalidArgumentValue(f"Invalid update rule: {update_rule}") from None

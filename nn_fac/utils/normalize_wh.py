@@ -1,7 +1,47 @@
 import numpy as np
+import tensorly as tl
 import warnings
 from nn_fac.utils.beta_divergence import gamma_beta
 eps = 1e-8 #np.finfo(float).eps
+
+def l1_normalize(x, axis=None):
+    """
+    l1 normalization of a nonnegative array : divides x by the sum of its coefficients, so that they sum to 1.
+    If axis is None, x is a vector. Otherwise, each slice along axis is normalized
+    (axis=0 : the columns sum to 1, axis=1 : the rows sum to 1).
+    A zero vector (or slice) is replaced by the uniform vector 1/n.
+    """
+    if axis is None:
+        s = tl.sum(x)
+        if s != 0:
+            return x / s
+        n = tl.shape(x)[0]
+        return tl.ones(n, **tl.context(x)) / n
+    s = tl.sum(x, axis=axis, keepdims=True)
+    n = tl.shape(x)[axis]
+    zero = s == 0
+    return tl.where(zero, tl.ones(tl.shape(x), **tl.context(x)) / n, x / tl.where(zero, tl.ones(tl.shape(s), **tl.context(s)), s))
+
+def scale_init(data, U, V, normalize=[False, False]):
+    """
+    Puts an initialisation (U, V) of the NMF data ~ UV at the scale of the data :
+    the factors to normalize are l1-normalized (columns of U if normalize[0], rows of V if normalize[1]),
+    then the other factor is rescaled so that ||UV||_F = ||data||_F (V if it is free, else U ; nothing if both are normalized).
+    With a random initialisation, UV is otherwise orders of magnitude away from the data : once a factor is normalized,
+    the first update of the other one then zeroes most of the components (dead components).
+    """
+    if normalize[0]:
+        U = l1_normalize(U, axis=0)
+    if normalize[1]:
+        V = l1_normalize(V, axis=1)
+    norm_UV = tl.norm(tl.dot(U, V))
+    if norm_UV > 0:
+        s = tl.norm(data) / norm_UV
+        if not normalize[1]:
+            V = V * s
+        elif not normalize[0]:
+            U = U * s
+    return U, V
 
 def normalize_WH(W, H, matrix):
     if matrix == "H":

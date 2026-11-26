@@ -15,7 +15,7 @@ import nn_fac.utils.normalize_wh as normalize_wh
 
 epsilon = 1e-12
 
-def switch_alternate_mu(data, U, V, beta, matrix):
+def switch_alternate_mu(data, U, V, beta, matrix, normalize=False):
     """
     High-level wrapper around mu_betadivmin that handles both factor updates
     (U and V), mirroring the interface of switch_alternate_hals in nnls.
@@ -23,11 +23,16 @@ def switch_alternate_mu(data, U, V, beta, matrix):
     For the V update the problem is transposed: min_{V>=0} d(data, UV) is
     recast as min_{V.T>=0} d(data.T, V.T U.T) so that mu_betadivmin always
     optimises over its first argument.
+
+    If normalize is True, the updated factor is l1-normalized after the update, as in the HALS :
+    each column of U (or each row of V) sums to 1.
     """
     if matrix in ["U", "W"]:
-        return mu_betadivmin(U, V, data, beta)
+        U = mu_betadivmin(U, V, data, beta)
+        return normalize_wh.l1_normalize(U, axis=0) if normalize else U
     elif matrix in ["V", "H"]:
-        return tl.transpose(mu_betadivmin(V.T, U.T, data.T, beta))
+        V = tl.transpose(mu_betadivmin(V.T, U.T, data.T, beta))
+        return normalize_wh.l1_normalize(V, axis=1) if normalize else V
     else:
         raise err.InvalidArgumentValue(f"Invalid value for matrix: got {matrix}, but it must be 'U' or 'W' for the first matrix, and 'V' or 'H' for the second one.") from None
 
