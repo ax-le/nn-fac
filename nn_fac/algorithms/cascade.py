@@ -215,6 +215,23 @@ def pf2_nonneg_factors(estimated_cmf, admm_vars):
 
     return weights, (A_aux_list[0], B_is_aux_list[-1], C_aux_list[0])
 
+def pf2_normalize_B_is(B_is):
+    """
+    Rescales the columns of every B_i to unit l2 norm (feasible for l2_norm_bound=1), zero columns being left as they are.
+
+    In pf2_cascade_training, the auxiliary and dual variables of each AO-ADMM are initialised to zero : with few iterations
+    per visit (n_iters=1), the feasibility penalty pulls B_i towards these zero auxiliary variables and the returned B_i
+    are shrunk by a factor ~2 at each visit. Without renormalization, the shrinkage compounds geometrically through the
+    cascade until B_i A_i underflows (~500 visits), and the C update of AO-ADMM then divides by zero singular values
+    (overflow, NaN, then "SVD did not converge"). The scale of the B_i is redundant with C, which is redrawn and rescaled
+    to the data at each visit (see pf2_scale_C_init), so this normalization does not change the model.
+    """
+    normalized = []
+    for B_i in B_is:
+        norms = tl.norm(B_i, axis=0)
+        normalized.append(B_i / tl.where(norms > 0, norms, tl.ones(tl.shape(norms), **tl.context(norms))))
+    return normalized
+
 def pf2_scale_C_init(Xs, A, B_is, C, weights=None):
     """
     Rescales C so that the initial reconstruction has the same Frobenius norm as the data :
@@ -335,6 +352,7 @@ def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=10
                        )
 
                 est_weights, (est_A, est_B_is, est_C) = pf2_nonneg_factors(estimated_cmf, admm_vars)
+                est_B_is = pf2_normalize_B_is(est_B_is)  # avoids the geometric shrinkage of B_i through the cascade
                 costs[step] = err
                 A_s.append(est_A)
                 B_is_s.append(est_B_is)
@@ -365,6 +383,7 @@ def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=10
                         )
 
                 est_weights, (est_A, est_B_is, est_C) = pf2_nonneg_factors(estimated_cmf, admm_vars)
+                est_B_is = pf2_normalize_B_is(est_B_is)  # avoids the geometric shrinkage of B_i through the cascade
                 A_s.append(est_A)
                 B_is_s.append(est_B_is)
                 C_s.append(est_C)
@@ -378,12 +397,13 @@ def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=10
     return weights_s, A_s, B_is_s, C_s, t
 
 def pf2nmf_cascade_training(Xs, rank, betas, update_rules, n_iters=1, W_is_0=0, n_epoch=100, n_tr_epoch=100, n_te_epoch=30, C_spar_coeff=0.01,
-                        verbose=False, update_order="WH", randomize_ord=True, conc_mode3=False, deterministic=True, return_errors=False):
+                        verbose=False, update_order="WH", randomize_ord=True, conc_mode3=False, deterministic=True, return_errors=False, i_rec=0):
     """
-    Parameters :
-    ------------
+    Cascade of parafac2_nmf over the samples Xs (each sample being a list of representations), the dictionnaries W_i being carried from one sample to the next.
+    i_rec : index of the representation whose dictionnary is normalized in parafac2_nmf (the other ones are not normalized).
     Returns :
     ---------
+        W_is_s, H_s : the W_i and H of each visit, t [, costs if return_errors]
     """
     # Local import: nn_fac.parafac2_nmf imports this module, a top-level import would be circular.
     from nn_fac.parafac2_nmf import parafac2_nmf
@@ -429,7 +449,7 @@ def pf2nmf_cascade_training(Xs, rank, betas, update_rules, n_iters=1, W_is_0=0, 
                 W_is_init = [tl.copy(W_is_s[-1][i]) for i in range(n_reps)]
 
             W_s, H, _, errs = parafac2_nmf(X_reps, rank, betas[step], update_rules[step], n_iters=n_iters[step], Ws_init = W_is_init, n_tr_epoch = n_tr_epoch, n_te_epoch=n_te_epoch, verbose=verbose,
-                    update_order=update_order, sparsity_coefficients=[0.0, C_spar_coeff], conc_mode3=conc_mode3, deterministic=deterministic, return_errors=True)
+                    update_order=update_order, sparsity_coefficients=[0.0, C_spar_coeff], conc_mode3=conc_mode3, i_rec=i_rec, deterministic=deterministic, return_errors=True)
             costs[step].append(errs) # costs[step][k] : errors of the k-th visit of the sample step (see parafac2_nmf)
 
             W_is_s.append(W_s)
