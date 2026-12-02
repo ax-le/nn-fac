@@ -374,7 +374,7 @@ def pf2_scaled_random_init(Xs, rank, random_state=None):
     return A, B_is, C
 
 def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=100, C_spar_coeff=0.01, pf2_constr=True,
-                        verbose=-5, return_costs=True, randomize_ord=True, deterministic=True, C_inner_n_iter_max=50, inner_n_iter_max=5):
+                        verbose=-5, return_costs=True, randomize_ord=True, deterministic=True, A_inner_n_iter_max=50, B_inner_n_iter_max=5, C_inner_n_iter_max=50):
     """
     Parameters :
     ------------
@@ -382,7 +382,10 @@ def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=10
             and updated first : the subproblem in C (convex given A and the B_i) must be solved accurately, otherwise the components
             die along the cascade. With 1 AO-ADMM iteration per visit (5 pieces, CQT36p + STFT, experiments/pf2_cascade_init) :
             F = 0.460 with 5 inner iterations, 0.497 with 20, 0.577 with 50 (these tests used the same number for every mode).
-        inner_n_iter_max : int, number of ADMM iterations for the subproblems in A and in the B_i (matcouply default : 5).
+            With [A, B_i, C] = [5, 5, 50] : F = 0.627.
+        A_inner_n_iter_max : int, number of ADMM iterations for the subproblem in A (convex given the B_i and C).
+        B_inner_n_iter_max : int, number of ADMM iterations for the subproblems in the B_i (nonconvex because of the PARAFAC2
+            constraint, and the most expensive ; matcouply default : 5).
     Returns :
     ---------
     """
@@ -454,7 +457,7 @@ def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=10
                        B_is_0=B_is_init,
                        C_0=C_init,
                        n_iter_max=n_iters[step],
-                       inner_n_iter_max=[inner_n_iter_max, inner_n_iter_max, C_inner_n_iter_max],  # (A, B_i, C)
+                       inner_n_iter_max=[A_inner_n_iter_max, B_inner_n_iter_max, C_inner_n_iter_max],  # (A, B_i, C)
                        non_negative=True,  # Constrain all components to be non-negative
                        l1_penalty={2: C_spar_coeff},  # Sparsity on C
                        l2_norm_bound=[1, 1, 0],  # Norm of A and B_i-component vectors less than 1
@@ -486,7 +489,7 @@ def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=10
                         B_is_0=B_is_init,
                         C_0=C_init,
                         n_iter_max=n_iters[step],
-                        inner_n_iter_max=[inner_n_iter_max, inner_n_iter_max, C_inner_n_iter_max],  # (A, B_i, C)
+                        inner_n_iter_max=[A_inner_n_iter_max, B_inner_n_iter_max, C_inner_n_iter_max],  # (A, B_i, C)
                         non_negative=True,  # Constrain all components to be non-negative
                         l1_penalty={2: C_spar_coeff},  # Sparsity on C
                         l2_norm_bound=[1, 1, 0],  # Norm of A and B_i-component vectors less than 1
