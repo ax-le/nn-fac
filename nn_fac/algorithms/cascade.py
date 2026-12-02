@@ -1,5 +1,6 @@
 import nn_fac.nmf as nnfacnmf
 import nn_fac.hnmf as nnfachnmf
+import nn_fac.ssnmf as nnfacssnmf
 import matcouply as mc
 import numpy as np
 import tensorly as tl
@@ -63,11 +64,14 @@ def nmf_cascade_training(Xs, rank, betas, update_rules, n_iters, n_stepW=100, n_
     t = time.time()
     costs = [[] for _ in range(n_nmf)]
 
+    # Visit order : own generator, independent of the global seeds (reset by every deterministic nmf/ssnmf call), so that the order
+    # changes from one epoch to the next while being the same, epoch by epoch, from one deterministic run to another.
+    order_rng = random.Random(0 if deterministic else None)
     for epoch in tqdm(range(1, n_epoch+1)):
         ind = range(n_nmf)
         if randomize_ord:
             ind = [i for i in range(n_nmf)]
-            random.shuffle(ind)
+            order_rng.shuffle(ind)
         
         for step in tqdm(ind):
             X = Xs[step]
@@ -106,6 +110,106 @@ def nmf_cascade_training(Xs, rank, betas, update_rules, n_iters, n_stepW=100, n_
         return Ws, Hs, costs, t
     
     return Ws,Hs,t
+
+def ssnmf_cascade_training(Xs, Gs, rank, betas, update_rules, n_iters, lambda_=1.0, n_stepW=100, n_stepH=100, n_stepB=100, W_init=0, B_init=None,
+                n_epoch=100, verbose=False, return_costs=False, update_order="HW", sparsity_coefficients=[0.0, 0.0], fixed_modes=[False, False, False],
+                normalize=[True, False], randomize_ord=True, deterministic=True, H_inits=None, hals_inner_tol=1e-8, tol=1e-6):
+    """
+    Cascade of semi-supervised NMFs (nn_fac.ssnmf) : each spectrogram X_i is factorized jointly with its label matrix G_i,
+        min ||X_i - W H_i||^2 + lambda_ ||G_i - B H_i||^2,
+    the note dictionary W and the label dictionary B being passed from one SSNMF to the next (same structure as nmf_cascade_training).
+
+    Parameters :
+    ------------
+        Xs : a list of arrays (F x T_i) for the successive spectrograms.
+        Gs : a list of label matrices (L x T_i), one per element of Xs (same order), e.g. built with annotations_to_label_matrix.
+        rank : int for the rank in ssnmf computations.
+        betas : list of beta values for the beta divergences used to compute the successive ssnmfs. If given a single beta : same is applied for all.
+        update_rules : list of strings for successive update rules used. If given a single rule : same is applied for all.
+        n_iters : list of int for successive number of iterations in ssnmf computation. If given a single value : same is applied for all.
+        lambda_ : float, weight of the supervision term (should account for the relative scales of X_i and G_i).
+        n_stepW, n_stepH, n_stepB : ints for the numbers of steps in HALS updates if the update rule used is HALS.
+        W_init : Either 0 if W is initialised randomly, or a starting note dictionnary.
+        B_init : Either None (B initialised by NNLS of G against H at the first visit, see ssnmf), or a starting label dictionary (L x rank),
+            e.g. the identity with fixed_modes[2] = True.
+        n_epoch : int for the number of epoch of the learning phase.
+        verbose : boolean used to indicate if the details of the ssnmfs computations are shown or not.
+        return_costs : boolean indicating if the costs from the successive SSNMFs are returned.
+        update_order : string indicating the update order of the matrices W and H at each iteration.
+        sparsity_coefficients : The sparsity coefficients for W and H (default : no sparsity).
+        fixed_modes : List of 3 booleans indicating whether W, H and B are fixed throughout the SSNMFs.
+        normalize : List of booleans indicating if W and H are normalized or not during the SSNMFs.
+        randomize_ord : boolean indicating if the order in which the spectrograms are viewed in the training phase is randomized or not.
+        deterministic : boolean indicating if the ssnmfs are deterministics or not.
+        H_inits : Either None if the H matrices are initialised randomly, or a list of arrays (rank x T_i), one per element of Xs.
+        hals_inner_tol : float, tolerance of the inner HALS iterations.
+        tol : float, stopping tolerance of each SSNMF (0 : always n_iters iterations).
+
+    Returns :
+    ---------
+        Ws, Hs, Bs : lists of arrays from the successive SSNMFs. Ws[-1] and Bs[-1] contain the final dictionaries.
+        costs (if return_costs) : list (one per element of Xs) of the concatenated cost values of its SSNMFs.
+        t : float indicating the time of the learning phase.
+    """
+    n_nmf = len(Xs)
+    if len(Gs) != n_nmf:
+        raise ValueError(f"Gs must contain as many matrices as Xs ({n_nmf}), got {len(Gs)}.")
+    if H_inits is not None and len(H_inits) != n_nmf:
+        raise ValueError(f"H_inits must contain as many matrices as Xs ({n_nmf}), got {len(H_inits)}.")
+
+    if type(betas) == int:
+        betas = [betas for _ in range(n_nmf)]
+    if type(update_rules) == str:
+        update_rules = [update_rules for _ in range(n_nmf)]
+    if type(n_iters) == int:
+        n_iters = [n_iters for _ in range(n_nmf)]
+
+    Ws, Hs, Bs = [], [], []
+    costs = [[] for _ in range(n_nmf)]
+    t = time.time()
+
+    # Visit order : own generator, independent of the global seeds (reset by every deterministic nmf/ssnmf call), so that the order
+    # changes from one epoch to the next while being the same, epoch by epoch, from one deterministic run to another.
+    order_rng = random.Random(0 if deterministic else None)
+    for epoch in tqdm(range(1, n_epoch+1)):
+        ind = [i for i in range(n_nmf)]
+        if randomize_ord:
+            order_rng.shuffle(ind)
+
+        for step in tqdm(ind):
+            X, G = Xs[step], Gs[step]
+            if H_inits is None:
+                Hinit = tl.tensor(np.random.rand(rank, X.shape[1]) + 1e-12, **tl.context(X))
+            else:
+                Hinit = tl.copy(tl.tensor(H_inits[step], **tl.context(X)))
+            if Ws == []:
+                if type(W_init) is int:
+                    Winit = tl.tensor(np.random.rand(X.shape[0], rank) + 1e-12, **tl.context(X))
+                else:
+                    Winit = tl.copy(W_init)
+                Binit = None if B_init is None else tl.copy(tl.tensor(B_init, **tl.context(G)))
+            else:
+                Winit = tl.copy(Ws[-1])
+                Binit = tl.copy(Bs[-1])
+
+            out = nnfacssnmf.ssnmf(X, G, rank, lambda_=lambda_, init="custom", U_0=Winit, V_0=Hinit, B_0=Binit, n_iter_max=n_iters[step],
+                                   n_stepU=n_stepW, n_stepV=n_stepH, n_stepB=n_stepB, tol=tol, update_rule=update_rules[step], beta=betas[step],
+                                   sparsity_coefficients=sparsity_coefficients, fixed_modes=fixed_modes, normalize=normalize,
+                                   update_order=update_order, verbose=verbose, return_costs=return_costs, deterministic=deterministic,
+                                   hals_inner_tol=hals_inner_tol)
+            W, H, B = out[:3]
+            if return_costs:
+                costs[step].append(list(out[3]))
+            Ws.append(W)
+            Hs.append(H)
+            Bs.append(B)
+
+    t = time.time()-t
+
+    if return_costs:
+        costs = [sum(c, []) for c in costs]
+        return Ws, Hs, Bs, costs, t
+    return Ws, Hs, Bs, t
 
 def hnmf_cascade_training(Xs, E, rank, betas, update_rules, n_iters, n_stepS=100, n_stepH=100, S_init=0, n_epoch=100, 
                 verbose=False, return_costs=False, update_order="HS", sparsity_coefficients=[0.0, 0.0, 0.0], fixed_modes=[1,0,0], normalize=[True, False, False], randomize_ord=True, deterministic=True):
@@ -151,11 +255,14 @@ def hnmf_cascade_training(Xs, E, rank, betas, update_rules, n_iters, n_stepS=100
     t = time.time()
     costs = [[] for _ in range(n_nmf)]
 
+    # Visit order : own generator, independent of the global seeds (reset by every deterministic nmf/ssnmf call), so that the order
+    # changes from one epoch to the next while being the same, epoch by epoch, from one deterministic run to another.
+    order_rng = random.Random(0 if deterministic else None)
     for epoch in tqdm(range(1, n_epoch+1)):
         ind = range(n_nmf)
         if randomize_ord:
             ind = [i for i in range(n_nmf)]
-            random.shuffle(ind)
+            order_rng.shuffle(ind)
         
         for step in tqdm(ind):
             X = Xs[step]
@@ -219,12 +326,11 @@ def pf2_normalize_B_is(B_is):
     """
     Rescales the columns of every B_i to unit l2 norm (feasible for l2_norm_bound=1), zero columns being left as they are.
 
-    In pf2_cascade_training, the auxiliary and dual variables of each AO-ADMM are initialised to zero : with few iterations
-    per visit (n_iters=1), the feasibility penalty pulls B_i towards these zero auxiliary variables and the returned B_i
-    are shrunk by a factor ~2 at each visit. Without renormalization, the shrinkage compounds geometrically through the
-    cascade until B_i A_i underflows (~500 visits), and the C update of AO-ADMM then divides by zero singular values
-    (overflow, NaN, then "SVD did not converge"). The scale of the B_i is redundant with C, which is redrawn and rescaled
-    to the data at each visit (see pf2_scale_C_init), so this normalization does not change the model.
+    Safeguard of pf2_cascade_training : with zero auxiliary variables and few AO-ADMM iterations per visit, the B_i were
+    shrunk at each visit, and the shrinkage compounded through the cascade until B_i A_i underflowed (then "SVD did not
+    converge"). The auxiliary variables are now initialised from the factors (aux_init="factors"), but renormalizing the
+    columns is kept : the scale of the B_i is redundant with C, which is redrawn and rescaled to the data at each visit
+    (see pf2_scale_C_init), so this normalization does not change the model.
     """
     normalized = []
     for B_i in B_is:
@@ -252,8 +358,9 @@ def pf2_scaled_random_init(Xs, rank, random_state=None):
     """
     Random initialisation of a PARAFAC2 AO-ADMM decomposition at the scale of the data Xs (list of matrices) :
     A = 1, B_i with unit norm columns (feasible for l2_norm_bound=1), C uniform then rescaled with pf2_scale_C_init.
-    To be used with cmf_aoadmm(init="custom", A_0=A, B_is_0=B_is, C_0=C, aux_init="zeros", dual_init="zeros") :
-    the default random_uniform auxiliary and dual variables would be badly scaled as well.
+    To be used with cmf_aoadmm(init="custom", A_0=A, B_is_0=B_is, C_0=C, aux_init="factors", dual_init="zeros") :
+    the default random_uniform auxiliary and dual variables would be badly scaled, and zero auxiliary variables pull the
+    factors towards zero during the first iterations (fatal in the cascade, where each visit only runs a few iterations).
     """
     random_state = tl.check_random_state(random_state)
     ctx = tl.context(Xs[0])
@@ -267,10 +374,15 @@ def pf2_scaled_random_init(Xs, rank, random_state=None):
     return A, B_is, C
 
 def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=100, C_spar_coeff=0.01, pf2_constr=True,
-                        verbose=-5, return_costs=True, randomize_ord=True, deterministic=True):
+                        verbose=-5, return_costs=True, randomize_ord=True, deterministic=True, C_inner_n_iter_max=50, inner_n_iter_max=5):
     """
     Parameters :
     ------------
+        C_inner_n_iter_max : int, number of ADMM iterations for the subproblem in C at each AO-ADMM iteration. C is redrawn at each visit
+            and updated first : the subproblem in C (convex given A and the B_i) must be solved accurately, otherwise the components
+            die along the cascade. With 1 AO-ADMM iteration per visit (5 pieces, CQT36p + STFT, experiments/pf2_cascade_init) :
+            F = 0.460 with 5 inner iterations, 0.497 with 20, 0.577 with 50 (these tests used the same number for every mode).
+        inner_n_iter_max : int, number of ADMM iterations for the subproblems in A and in the B_i (matcouply default : 5).
     Returns :
     ---------
     """
@@ -295,11 +407,14 @@ def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=10
     t = time.time()
     costs = [[] for _ in range(n_pf2)]
 
+    # Visit order : own generator, independent of the global seeds (reset by every deterministic nmf/ssnmf call), so that the order
+    # changes from one epoch to the next while being the same, epoch by epoch, from one deterministic run to another.
+    order_rng = random.Random(0 if deterministic else None)
     for epoch in tqdm(range(1, n_epoch+1)):
         ind = range(n_pf2)
         if randomize_ord:
             ind = [i for i in range(n_pf2)]
-            random.shuffle(ind)
+            order_rng.shuffle(ind)
         
         for step in tqdm(ind):
             X_reps = Xs[step]
@@ -332,13 +447,14 @@ def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=10
                        X_reps,
                        rank=rank,
                        init="custom",
-                       aux_init="zeros",  # random_uniform aux/duals would be badly scaled w.r.t. the data
+                       aux_init="factors",  # aux = initial factors projected on the constraints (scale of the data), duals at zero
                        dual_init="zeros",
                        weights_0=weights_init,
                        A_0=A_init,
                        B_is_0=B_is_init,
                        C_0=C_init,
                        n_iter_max=n_iters[step],
+                       inner_n_iter_max=[inner_n_iter_max, inner_n_iter_max, C_inner_n_iter_max],  # (A, B_i, C)
                        non_negative=True,  # Constrain all components to be non-negative
                        l1_penalty={2: C_spar_coeff},  # Sparsity on C
                        l2_norm_bound=[1, 1, 0],  # Norm of A and B_i-component vectors less than 1
@@ -363,13 +479,14 @@ def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=10
                         X_reps,
                         rank=rank,
                         init="custom",
-                       aux_init="zeros",  # random_uniform aux/duals would be badly scaled w.r.t. the data
+                       aux_init="factors",  # aux = initial factors projected on the constraints (scale of the data), duals at zero
                        dual_init="zeros",
                         weights_0=weights_init,
                         A_0=A_init,
                         B_is_0=B_is_init,
                         C_0=C_init,
                         n_iter_max=n_iters[step],
+                        inner_n_iter_max=[inner_n_iter_max, inner_n_iter_max, C_inner_n_iter_max],  # (A, B_i, C)
                         non_negative=True,  # Constrain all components to be non-negative
                         l1_penalty={2: C_spar_coeff},  # Sparsity on C
                         l2_norm_bound=[1, 1, 0],  # Norm of A and B_i-component vectors less than 1
@@ -429,11 +546,14 @@ def pf2nmf_cascade_training(Xs, rank, betas, update_rules, n_iters=1, W_is_0=0, 
     t = time.time()
     costs = [[] for _ in range(n_pf2)]
 
+    # Visit order : own generator, independent of the global seeds (reset by every deterministic nmf/ssnmf call), so that the order
+    # changes from one epoch to the next while being the same, epoch by epoch, from one deterministic run to another.
+    order_rng = random.Random(0 if deterministic else None)
     for epoch in tqdm(range(1, n_epoch+1)):
         ind = range(n_pf2)
         if randomize_ord:
             ind = [i for i in range(n_pf2)]
-            random.shuffle(ind)
+            order_rng.shuffle(ind)
         
         for step in tqdm(ind):
             X_reps = Xs[step]
