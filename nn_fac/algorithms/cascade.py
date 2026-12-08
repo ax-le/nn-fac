@@ -113,7 +113,7 @@ def nmf_cascade_training(Xs, rank, betas, update_rules, n_iters, n_stepW=100, n_
 
 def ssnmf_cascade_training(Xs, Gs, rank, betas, update_rules, n_iters, lambda_=1.0, n_stepW=100, n_stepH=100, n_stepB=100, W_init=0, B_init=None,
                 n_epoch=100, verbose=False, return_costs=False, update_order="HW", sparsity_coefficients=[0.0, 0.0], fixed_modes=[False, False, False],
-                normalize=[True, False], randomize_ord=True, deterministic=True, H_inits=None, hals_inner_tol=1e-8, tol=1e-6):
+                normalize=[True, False], randomize_ord=True, deterministic=True, H_inits=None, hals_inner_tol=1e-8, tol=1e-6, eta=50.0):
     """
     Cascade of semi-supervised NMFs (nn_fac.ssnmf) : each spectrogram X_i is factorized jointly with its label matrix G_i,
         min ||X_i - W H_i||^2 + lambda_ ||G_i - B H_i||^2,
@@ -144,6 +144,11 @@ def ssnmf_cascade_training(Xs, Gs, rank, betas, update_rules, n_iters, lambda_=1
         H_inits : Either None if the H matrices are initialised randomly, or a list of arrays (rank x T_i), one per element of Xs.
         hals_inner_tol : float, tolerance of the inner HALS iterations.
         tol : float, stopping tolerance of each SSNMF (0 : always n_iters iterations).
+        eta : float, weight of the proximal term eta ||W - W_prev||_F^2 added to every SSNMF but the first one, W_prev being the dictionary
+            given by the previous SSNMF (HALS only, see nn_fac.ssnmf). It keeps W from being fully refitted on the piece being visited
+            (forgetting of the previous pieces). 0 disables it. Its scale is the one of the squared norms of the rows of H.
+            Default 50 : 7 MAPS pieces (STFT 200 bins normalized, B = I fixed, strong lambda, 100 epochs x 1 iteration), test on 3 other pieces :
+            F = 0.315 without it, 0.777 / 0.798 / 0.805 / 0.822 with eta = 0.05 / 0.5 / 5 / 50 (0.811 for the SSNMF on the concatenation).
 
     Returns :
     ---------
@@ -196,7 +201,7 @@ def ssnmf_cascade_training(Xs, Gs, rank, betas, update_rules, n_iters, lambda_=1
                                    n_stepU=n_stepW, n_stepV=n_stepH, n_stepB=n_stepB, tol=tol, update_rule=update_rules[step], beta=betas[step],
                                    sparsity_coefficients=sparsity_coefficients, fixed_modes=fixed_modes, normalize=normalize,
                                    update_order=update_order, verbose=verbose, return_costs=return_costs, deterministic=deterministic,
-                                   hals_inner_tol=hals_inner_tol)
+                                   hals_inner_tol=hals_inner_tol, eta=eta if Ws else 0.0, U_prox=Ws[-1] if Ws else None)
             W, H, B = out[:3]
             if return_costs:
                 costs[step].append(list(out[3]))
@@ -374,7 +379,7 @@ def pf2_scaled_random_init(Xs, rank, random_state=None):
     return A, B_is, C
 
 def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=100, C_spar_coeff=0.01, pf2_constr=True,
-                        verbose=-5, return_costs=True, randomize_ord=True, deterministic=True, A_inner_n_iter_max=50, B_inner_n_iter_max=5, C_inner_n_iter_max=50):
+                        verbose=-5, return_costs=True, randomize_ord=True, deterministic=True, A_inner_n_iter_max=50, B_inner_n_iter_max=5, C_inner_n_iter_max=50, epsilon=0.0):
     """
     Parameters :
     ------------
@@ -386,6 +391,9 @@ def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=10
         A_inner_n_iter_max : int, number of ADMM iterations for the subproblem in A (convex given the B_i and C).
         B_inner_n_iter_max : int, number of ADMM iterations for the subproblems in the B_i (nonconvex because of the PARAFAC2
             constraint, and the most expensive ; matcouply default : 5).
+        epsilon : float, lower bound of the non-negative projections in matcouply (factors clipped to epsilon instead of 0) : no exact
+            zero, a switched-off component is negligible but not exactly zero. Default 0 (usual projection) : with AO-ADMM the updates
+            are additive, so epsilon does not revive the switched-off components (same coefficients of A at epsilon instead of 0).
     Returns :
     ---------
     """
@@ -458,6 +466,7 @@ def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=10
                        C_0=C_init,
                        n_iter_max=n_iters[step],
                        inner_n_iter_max=[A_inner_n_iter_max, B_inner_n_iter_max, C_inner_n_iter_max],  # (A, B_i, C)
+                        epsilon=epsilon,  # non-negative projections clipped to epsilon
                        non_negative=True,  # Constrain all components to be non-negative
                        l1_penalty={2: C_spar_coeff},  # Sparsity on C
                        l2_norm_bound=[1, 1, 0],  # Norm of A and B_i-component vectors less than 1
@@ -490,6 +499,7 @@ def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=10
                         C_0=C_init,
                         n_iter_max=n_iters[step],
                         inner_n_iter_max=[A_inner_n_iter_max, B_inner_n_iter_max, C_inner_n_iter_max],  # (A, B_i, C)
+                        epsilon=epsilon,  # non-negative projections clipped to epsilon
                         non_negative=True,  # Constrain all components to be non-negative
                         l1_penalty={2: C_spar_coeff},  # Sparsity on C
                         l2_norm_bound=[1, 1, 0],  # Norm of A and B_i-component vectors less than 1
@@ -571,12 +581,37 @@ def pf2nmf_cascade_training(Xs, rank, betas, update_rules, n_iters=1, W_is_0=0, 
             else:
                 W_is_init = [tl.copy(W_is_s[-1][i]) for i in range(n_reps)]
 
-            W_s, H, _, errs = parafac2_nmf(X_reps, rank, betas[step], update_rules[step], n_iters=n_iters[step], Ws_init = W_is_init, n_tr_epoch = n_tr_epoch, n_te_epoch=n_te_epoch, verbose=verbose,
-                    update_order=update_order, sparsity_coefficients=[0.0, C_spar_coeff], conc_mode3=conc_mode3, i_rec=i_rec, deterministic=deterministic, return_errors=True)
-            costs[step].append(errs) # costs[step][k] : errors of the k-th visit of the sample step (see parafac2_nmf)
+            # C is drawn at each visit : rescaled so that ||W_irec C^T|| = ||X_irec||. The uniform draw gives a reconstruction ~350x too
+            # large (~1e4x at the first visit, W being random and not normalized), from which the HALS in H does not recover in 100
+            # inner iterations (rows of H set to zero). 3 MAPS pieces, HCQT3, 30 epochs (experiments/pf2nmf_hcqt) : F = 0.492 -> 0.575.
+            rec_norm = tl.norm(tl.dot(W_is_init[i_rec], tl.transpose(C_init)))
+            if rec_norm > 0:
+                C_init = C_init * tl.norm(X_reps[i_rec]) / rec_norm
+
+
+
+            #W_s, H, _, errs = parafac2_nmf(X_reps, rank, betas[step], update_rules[step], n_iters=n_iters[step], Ws_init = W_is_init, n_tr_epoch = n_tr_epoch, n_te_epoch=n_te_epoch, verbose=verbose,
+            #        update_order=update_order, sparsity_coefficients=[0.0, C_spar_coeff], conc_mode3=conc_mode3, i_rec=i_rec, deterministic=deterministic, return_errors=True)
+            #costs[step].append(errs) # costs[step][k] : errors of the k-th visit of the sample step (see parafac2_nmf)
+
+            #We start by fitting C to the irec representation
+            _, H, c, _ = nnfacnmf.nmf(X_reps[i_rec], rank, init="custom", U_0=W_is_init[i_rec], V_0=tl.transpose(C_init), n_iter_max=n_iters[step], n_stepU=100, n_stepV=100, tol=1e-6, update_rule=update_rules[step],
+                                                beta=betas[step], sparsity_coefficients=[0.0, C_spar_coeff], fixed_modes=[1,0], normalize=[True, False], update_order=update_order, verbose=verbose, return_costs=True, deterministic=deterministic)
+            costs[step].append(c)
+            C_init = H
+            W_s = []
+
+            for k in range(n_reps):
+
+                W, H, c, _ = nnfacnmf.nmf(X_reps[k], rank, init="custom", U_0=W_is_init[k], V_0=C_init, n_iter_max=n_iters[step], n_stepU=100, n_stepV=100, tol=1e-6, update_rule=update_rules[step],
+                                                    beta=betas[step], sparsity_coefficients=[0.0, C_spar_coeff], fixed_modes=[0,0], normalize=[True, False], update_order="UV", verbose=verbose, return_costs=True, deterministic=deterministic)
+                costs[step].append(c)
+                W_s.append(W)
+                C_init = H
+
 
             W_is_s.append(W_s)
-            H_s.append(H)
+            H_s.append(C_init)
 
     t = time.time()-t
 

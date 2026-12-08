@@ -29,7 +29,7 @@ def ssnmf(data, labels, rank, lambda_=1.0, init = "random", U_0 = None, V_0 = No
           tol=1e-8, update_rule = "hals", beta = 2,
           sparsity_coefficients = [None, None], fixed_modes = [False, False, False], normalize = [False, False],
           update_order = "UV",
-          verbose=False, return_costs=False, deterministic=False, seed=0, hals_inner_tol=1e-8, scale_init=True):
+          verbose=False, return_costs=False, deterministic=False, seed=0, hals_inner_tol=1e-8, scale_init=True, eta=0.0, U_prox=None):
     r"""
     ==================================================
     Semi-Supervised Nonnegative Matrix Factorization
@@ -47,6 +47,7 @@ def ssnmf(data, labels, rank, lambda_=1.0, init = "random", U_0 = None, V_0 = No
         d_{\beta}(X | UV) + lambda_ * d_{\beta}(G | BV)
         + sparsity_coefficients[0] * (\sum\limits_{k = 0}^{r}||U[:,k]||_1)
         + sparsity_coefficients[1] * (\sum\limits_{k = 0}^{r}||V[k,:]||_1)
+        + eta * ||U - U_prox||_F^2
 
     With d_{\beta} the elementwise $\beta$-divergence (the squared Frobenius norm for beta = 2, the only case handled by HALS).
 
@@ -111,6 +112,15 @@ def ssnmf(data, labels, rank, lambda_=1.0, init = "random", U_0 = None, V_0 = No
         Default: "UV"
     verbose, return_costs, deterministic, seed, hals_inner_tol, scale_init:
         See nmf. scale_init only rescales (U_0, V_0) on the data (the labels are then fitted by B_0).
+    eta: nonnegative float
+        Weight of the proximal term eta * ||U - U_prox||_F^2, which keeps U close to a reference dictionary
+        (e.g. the dictionary of the previous SSNMF in a cascade). HALS only (beta = 2) : the update of U is the NNLS
+        [X, sqrt(eta) U_prox] ~ U [V, sqrt(eta) I], i.e. U V V^T + eta U = X V^T + eta U_prox column by column.
+        0 disables it. Its scale is the one of the diagonal of V V^T (squared norms of the rows of V).
+        Default: 0.0
+    U_prox: None or array of nonnegative floats
+        Reference dictionary of the proximal term (F x r). If None and eta > 0, the initial U (U_0) is used.
+        Default: None
 
     Returns
     -------
@@ -158,17 +168,26 @@ def ssnmf(data, labels, rank, lambda_=1.0, init = "random", U_0 = None, V_0 = No
         B_rand = tl.tensor(np.random.rand(labels.shape[0], rank) + epsilon, **tl.context(labels))
         B_0 = nnls.switch_alternate_hals(labels, B_rand, V_0, "U", maxiter=n_stepB, hals_inner_tol=hals_inner_tol)
 
+    if eta < 0:
+        raise err.InvalidArgumentValue(f"eta must be nonnegative, got {eta}.") from None
+    if eta > 0:
+        if update_rule not in ["hals", "hals_acc"]:
+            raise err.InvalidArgumentValue("The proximal term on U (eta > 0) is only implemented for the HALS update rules.") from None
+        if U_prox is None:
+            U_prox = tl.copy(U_0)
+
     return compute_ssnmf(data, labels, rank, U_0, V_0, B_0, lambda_=lambda_, n_iter_max=n_iter_max, n_stepU=n_stepU, n_stepV=n_stepV, n_stepB=n_stepB,
                          tol=tol, update_rule = update_rule, beta = beta,
                          sparsity_coefficients = sparsity_coefficients, fixed_modes = fixed_modes, normalize = normalize,
                          update_order = update_order,
-                         verbose=verbose, return_costs=return_costs, deterministic=deterministic, hals_inner_tol=hals_inner_tol)
+                         verbose=verbose, return_costs=return_costs, deterministic=deterministic, hals_inner_tol=hals_inner_tol,
+                         eta=eta, U_prox=U_prox)
 
 def compute_ssnmf(data, labels, rank, U_in, V_in, B_in, lambda_=1.0, n_iter_max=100, n_stepU=100, n_stepV=100, n_stepB=100, tol=1e-8,
                   update_rule = "hals", beta = 2,
                   sparsity_coefficients = [None, None], fixed_modes = [False, False, False], normalize = [False, False],
                   update_order = "UV",
-                  verbose=False, return_costs=False, deterministic=False, hals_inner_tol=1e-8):
+                  verbose=False, return_costs=False, deterministic=False, hals_inner_tol=1e-8, eta=0.0, U_prox=None):
     """
     Computation of a semi-supervised NMF with U_in, V_in and B_in as initialization (see ssnmf for the parameters).
 
@@ -198,7 +217,8 @@ def compute_ssnmf(data, labels, rank, U_in, V_in, B_in, lambda_=1.0, n_iter_max=
     for iteration in range(n_iter_max):
 
         U, V, B, cost = one_ssnmf_step(data, labels, rank, U, V, B, lambda_, n_stepU, n_stepV, n_stepB, update_rule, beta,
-                                       sparsity_coefficients, fixed_modes, normalize, deterministic, update_order, hals_inner_tol)
+                                       sparsity_coefficients, fixed_modes, normalize, deterministic, update_order, hals_inner_tol,
+                                       eta=eta, U_prox=U_prox)
 
         toc.append(time.time() - tic)
         cost_fct_vals.append(float(cost)) # python float: avoids keeping 0-d (GPU) tensors in the list
@@ -240,7 +260,7 @@ def mu_ssnmf_V(data, labels, U, V, B, lambda_, beta):
     return tl.clip(V * (num / denom) ** gamma_beta(beta), a_min=epsilon)
 
 def one_ssnmf_step(data, labels, rank, U_in, V_in, B_in, lambda_, n_stepU, n_stepV, n_stepB, update_rule, beta,
-                   sparsity_coefficients, fixed_modes, normalize, deterministic, update_order, hals_inner_tol=1e-8):
+                   sparsity_coefficients, fixed_modes, normalize, deterministic, update_order, hals_inner_tol=1e-8, eta=0.0, U_prox=None):
     """
     One pass of updates of U, B and V in SSNMF (see ssnmf for the parameters).
 
@@ -294,7 +314,13 @@ def one_ssnmf_step(data, labels, rank, U_in, V_in, B_in, lambda_, n_stepU, n_ste
 
     def dicts_update(U, B, V):
         if not fixed_modes[0]:
-            U = dict_update(data, U, V, n_stepU, sparsity_coefficients[0], normalize[0], U_in)
+            if eta > 0:
+                # Proximal term eta ||U - U_prox||^2 : NNLS [X, sqrt(eta) U_prox] ~ U [V, sqrt(eta) I]
+                sq_eta = eta ** 0.5
+                U = dict_update(tl.concatenate([data, sq_eta * U_prox], axis=1), U,
+                                tl.concatenate([V, sq_eta * tl.eye(rank, **tl.context(V))], axis=1), n_stepU, sparsity_coefficients[0], normalize[0], U_in)
+            else:
+                U = dict_update(data, U, V, n_stepU, sparsity_coefficients[0], normalize[0], U_in)
         if not fixed_modes[2]:
             B = dict_update(labels, B, V, n_stepB, None, False, B_in)
         return U, B
@@ -320,6 +346,8 @@ def one_ssnmf_step(data, labels, rank, U_in, V_in, B_in, lambda_, n_stepU, n_ste
     if update_rule in ["hals", "hals_acc"]:  # Both HALS variants minimise the Frobenius norm
         cost = (tl.norm(data - tl.dot(U, V), order=2) ** 2 + lambda_ * tl.norm(labels - tl.dot(B, V), order=2) ** 2
                 + 2 * (sparsity_coefficients[0] * tl.norm(U, order=1) + sparsity_coefficients[1] * tl.norm(V, order=1)))
+        if eta > 0:
+            cost = cost + eta * tl.norm(U - U_prox, order=2) ** 2
     elif update_rule == "mu":
         cost = beta_div.beta_divergence(data, tl.dot(U, V), beta) + lambda_ * beta_div.beta_divergence(labels, tl.dot(B, V), beta)
 
