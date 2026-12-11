@@ -8,7 +8,7 @@ import nn_fac.utils.normalize_wh as normalize_wh
 
 def parafac2_nmf(Xs, rank, betas, update_rules, n_iters, n_stepW=100, n_stepH=100, Ws_init=None, n_tr_epoch=100, n_te_epoch=30,
                 verbose=False, update_order="WH", sparsity_coefficients=[0.0, 0.0], fixed_modes=[0,0], normalize=[True, False], i_rec=0,
-                randomize_ord=True, conc_mode3=False, deterministic=True, return_errors=False, hals_inner_tol=1e-8):
+                randomize_ord=True, conc_mode3=False, deterministic=True, return_errors=False, hals_inner_tol=1e-8, seed=0):
     """
     Obtaining a PARAFAC2 like decomposition X_i ~ W_i H by cascading the shared activation matrix H through multiple NMFs,
     one for each representation X_i.
@@ -26,6 +26,8 @@ def parafac2_nmf(Xs, rank, betas, update_rules, n_iters, n_stepW=100, n_stepH=10
         With conc_mode3, the training uses a single stacked dictionnary [W_1; ...; W_n] which is then normalized as a whole ;
         the scale of its block W_{i_rec} is transferred to H after the training, and only W_{i_rec} is normalized during the inference.
     i_rec : index of the representation whose dictionnary is normalized (the one used for the transcription).
+    seed : seed of the random initialisations when deterministic (each nmf call reseeds the global generators with it, so the visit
+        order given by random.shuffle is the same at every epoch).
     Every initial factor is put at the scale of the data (see normalize_wh.scale_init) : the first H is rescaled so that ||W_0 H_0|| = ||X||,
     and the W_i (drawn or given by Ws_init) are l1-normalized if they are normalized, rescaled so that ||W_0 H|| = ||X|| otherwise.
     hals_inner_tol : stopping criterion of the inner NNLS solvers of HALS (0 to always run n_stepW / n_stepH steps).
@@ -72,6 +74,9 @@ def parafac2_nmf(Xs, rank, betas, update_rules, n_iters, n_stepW=100, n_stepH=10
 
     # ---------- Training : cascade of H through the NMFs X_i ~ W_i H ----------
     t = time.time()
+    if deterministic:
+        random.seed(seed)
+        np.random.seed(seed)  # first random inits (each nmf call then reseeds with seed)
     train_costs = [[] for _ in range(n_train)]
     H = None
 
@@ -95,7 +100,7 @@ def parafac2_nmf(Xs, rank, betas, update_rules, n_iters, n_stepW=100, n_stepH=10
 
             W, H, c, _ = nnfacnmf.nmf(X, rank, init="custom", U_0=W_0, V_0=H_0, n_iter_max=iters_train[i], n_stepU=n_stepW, n_stepV=n_stepH, tol=1e-6,
                                       update_rule=rules_train[i], beta=betas_train[i], sparsity_coefficients=sparsity_coefficients, fixed_modes=fixed_modes,
-                                      normalize=normalize_train[i], update_order=update_order, verbose=verbose, return_costs=True, deterministic=deterministic,
+                                      normalize=normalize_train[i], update_order=update_order, verbose=verbose, return_costs=True, deterministic=deterministic, seed=seed,
                                       hals_inner_tol=hals_inner_tol)
             train_costs[i] += list(c)
 
@@ -120,7 +125,7 @@ def parafac2_nmf(Xs, rank, betas, update_rules, n_iters, n_stepW=100, n_stepH=10
 
         W, _, c, _ = nnfacnmf.nmf(X, rank, init="custom", U_0=W_0, V_0=H, n_iter_max=n_te_epoch, n_stepU=n_stepW, update_rule=update_rules[i], beta=betas[i],
                                   sparsity_coefficients=[sparsity_coefficients[0], 0.0], fixed_modes=[0, 1], normalize=normalize_rep(i),
-                                  verbose=verbose, return_costs=True, deterministic=deterministic, hals_inner_tol=hals_inner_tol)
+                                  verbose=verbose, return_costs=True, deterministic=deterministic, seed=seed, hals_inner_tol=hals_inner_tol)
         Ws.append(W)
         test_costs.append(c)
 

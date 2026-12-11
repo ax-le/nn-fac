@@ -18,7 +18,7 @@ is shared for both NMF and HNMF traing procedures since the dictionnary W or S(E
 """ ----------TRAINING PROCEDURES---------- """
 
 def nmf_cascade_training(Xs, rank, betas, update_rules, n_iters, n_stepW=100, n_stepH=100, W_init=0, n_epoch=100, 
-                verbose=False, return_costs=False, update_order="HW", sparsity_coefficients=[0.0, 0.0], fixed_modes=[0,0], normalize=[True, False], randomize_ord=True, deterministic=True, H_inits=None):
+                verbose=False, return_costs=False, update_order="HW", sparsity_coefficients=[0.0, 0.0], fixed_modes=[0,0], normalize=[True, False], randomize_ord=True, deterministic=True, H_inits=None, seed=0):
     """
     Parameters :
     ------------
@@ -38,6 +38,7 @@ def nmf_cascade_training(Xs, rank, betas, update_rules, n_iters, n_stepW=100, n_
         normalize : List of booleans indicating if the matrices are normalized or not during the NMFs.
         randomize_ord : boolean indicating if the order in which the spectrograms are viewed in the training phase is randomized or not.
         deterministic : boolean indicating if the nmfs are deterministics or not.
+        seed : int, seed of the random initialisations and of the visit order when deterministic (different seeds = different runs).
         H_inits : Either None if the H matrices are initialised randomly, or a list of arrays (one per element of Xs, same order)
             used as initialisations of H for the corresponding spectrogram. Each H_inits[step] must have shape (rank, Xs[step].shape[1]).
     
@@ -66,7 +67,9 @@ def nmf_cascade_training(Xs, rank, betas, update_rules, n_iters, n_stepW=100, n_
 
     # Visit order : own generator, independent of the global seeds (reset by every deterministic nmf/ssnmf call), so that the order
     # changes from one epoch to the next while being the same, epoch by epoch, from one deterministic run to another.
-    order_rng = random.Random(0 if deterministic else None)
+    order_rng = random.Random(seed if deterministic else None)
+    if deterministic:
+        np.random.seed(seed)  # first random inits (drawn before any nmf call, which then reseeds with seed)
     for epoch in tqdm(range(1, n_epoch+1)):
         ind = range(n_nmf)
         if randomize_ord:
@@ -89,14 +92,14 @@ def nmf_cascade_training(Xs, rank, betas, update_rules, n_iters, n_stepW=100, n_
 
             if return_costs:
                 W, H, c, _ = nnfacnmf.nmf(Xs[step], rank, init="custom", U_0=Winit, V_0=Hinit, n_iter_max=n_iters[step], n_stepU=n_stepW, n_stepV=n_stepH, tol=1e-6, update_rule=update_rules[step],
-                                    beta=betas[step], sparsity_coefficients=sparsity_coefficients, fixed_modes=fixed_modes, normalize=normalize, update_order=update_order, verbose=verbose, return_costs=True, deterministic=deterministic)
+                                    beta=betas[step], sparsity_coefficients=sparsity_coefficients, fixed_modes=fixed_modes, normalize=normalize, update_order=update_order, verbose=verbose, return_costs=True, deterministic=deterministic, seed=seed)
                 costs[step].append(c)
                 Ws.append(W)
                 Deltas.append(tl.norm(Winit-W))
                 Hs.append(H)
             else:
                 W, H = nnfacnmf.nmf(Xs[step], rank, init="custom", U_0=Winit, V_0=Hinit, n_iter_max=n_iters[step], n_stepU=n_stepW, n_stepV=n_stepH, tol=1e-6, update_rule=update_rules[step],
-                                    beta=betas[step], sparsity_coefficients=sparsity_coefficients, fixed_modes=fixed_modes, normalize=normalize, update_order=update_order, verbose=verbose, return_costs=False, deterministic=deterministic)
+                                    beta=betas[step], sparsity_coefficients=sparsity_coefficients, fixed_modes=fixed_modes, normalize=normalize, update_order=update_order, verbose=verbose, return_costs=False, deterministic=deterministic, seed=seed)
                 Ws.append(W)
                 Hs.append(H)
 
@@ -113,7 +116,7 @@ def nmf_cascade_training(Xs, rank, betas, update_rules, n_iters, n_stepW=100, n_
 
 def ssnmf_cascade_training(Xs, Gs, rank, betas, update_rules, n_iters, lambda_=1.0, n_stepW=100, n_stepH=100, n_stepB=100, W_init=0, B_init=None,
                 n_epoch=100, verbose=False, return_costs=False, update_order="HW", sparsity_coefficients=[0.0, 0.0], fixed_modes=[False, False, False],
-                normalize=[True, False], randomize_ord=True, deterministic=True, H_inits=None, hals_inner_tol=1e-8, tol=1e-6, eta=50.0):
+                normalize=[True, False], randomize_ord=True, deterministic=True, H_inits=None, hals_inner_tol=1e-8, tol=1e-6, eta=50.0, seed=0):
     """
     Cascade of semi-supervised NMFs (nn_fac.ssnmf) : each spectrogram X_i is factorized jointly with its label matrix G_i,
         min ||X_i - W H_i||^2 + lambda_ ||G_i - B H_i||^2,
@@ -141,6 +144,7 @@ def ssnmf_cascade_training(Xs, Gs, rank, betas, update_rules, n_iters, lambda_=1
         normalize : List of booleans indicating if W and H are normalized or not during the SSNMFs.
         randomize_ord : boolean indicating if the order in which the spectrograms are viewed in the training phase is randomized or not.
         deterministic : boolean indicating if the ssnmfs are deterministics or not.
+        seed : int, seed of the random initialisations and of the visit order when deterministic (different seeds = different runs).
         H_inits : Either None if the H matrices are initialised randomly, or a list of arrays (rank x T_i), one per element of Xs.
         hals_inner_tol : float, tolerance of the inner HALS iterations.
         tol : float, stopping tolerance of each SSNMF (0 : always n_iters iterations).
@@ -175,7 +179,9 @@ def ssnmf_cascade_training(Xs, Gs, rank, betas, update_rules, n_iters, lambda_=1
 
     # Visit order : own generator, independent of the global seeds (reset by every deterministic nmf/ssnmf call), so that the order
     # changes from one epoch to the next while being the same, epoch by epoch, from one deterministic run to another.
-    order_rng = random.Random(0 if deterministic else None)
+    order_rng = random.Random(seed if deterministic else None)
+    if deterministic:
+        np.random.seed(seed)  # first random inits (drawn before any nmf call, which then reseeds with seed)
     for epoch in tqdm(range(1, n_epoch+1)):
         ind = [i for i in range(n_nmf)]
         if randomize_ord:
@@ -200,7 +206,7 @@ def ssnmf_cascade_training(Xs, Gs, rank, betas, update_rules, n_iters, lambda_=1
             out = nnfacssnmf.ssnmf(X, G, rank, lambda_=lambda_, init="custom", U_0=Winit, V_0=Hinit, B_0=Binit, n_iter_max=n_iters[step],
                                    n_stepU=n_stepW, n_stepV=n_stepH, n_stepB=n_stepB, tol=tol, update_rule=update_rules[step], beta=betas[step],
                                    sparsity_coefficients=sparsity_coefficients, fixed_modes=fixed_modes, normalize=normalize,
-                                   update_order=update_order, verbose=verbose, return_costs=return_costs, deterministic=deterministic,
+                                   update_order=update_order, verbose=verbose, return_costs=return_costs, deterministic=deterministic, seed=seed,
                                    hals_inner_tol=hals_inner_tol, eta=eta if Ws else 0.0, U_prox=Ws[-1] if Ws else None)
             W, H, B = out[:3]
             if return_costs:
@@ -217,7 +223,7 @@ def ssnmf_cascade_training(Xs, Gs, rank, betas, update_rules, n_iters, lambda_=1
     return Ws, Hs, Bs, t
 
 def hnmf_cascade_training(Xs, E, rank, betas, update_rules, n_iters, n_stepS=100, n_stepH=100, S_init=0, n_epoch=100, 
-                verbose=False, return_costs=False, update_order="HS", sparsity_coefficients=[0.0, 0.0, 0.0], fixed_modes=[1,0,0], normalize=[True, False, False], randomize_ord=True, deterministic=True):
+                verbose=False, return_costs=False, update_order="HS", sparsity_coefficients=[0.0, 0.0, 0.0], fixed_modes=[1,0,0], normalize=[True, False, False], randomize_ord=True, deterministic=True, seed=0):
     """
     Parameters :
     ------------
@@ -238,6 +244,7 @@ def hnmf_cascade_training(Xs, E, rank, betas, update_rules, n_iters, n_stepS=100
         normalize : List of booleans indicating if the matrices are normalized or not during the HNMFs.
         randomize_ord : boolean indicating if the order in which the spectrograms are viewed in the training phase is randomized or not.
         deterministic : boolean indicating if the hnmfs are deterministics or not.
+        seed : int, seed of the random initialisations and of the visit order when deterministic (different seeds = different runs).
     
     Returns :
     ---------
@@ -262,7 +269,9 @@ def hnmf_cascade_training(Xs, E, rank, betas, update_rules, n_iters, n_stepS=100
 
     # Visit order : own generator, independent of the global seeds (reset by every deterministic nmf/ssnmf call), so that the order
     # changes from one epoch to the next while being the same, epoch by epoch, from one deterministic run to another.
-    order_rng = random.Random(0 if deterministic else None)
+    order_rng = random.Random(seed if deterministic else None)
+    if deterministic:
+        np.random.seed(seed)  # first random inits (drawn before any nmf call, which then reseeds with seed)
     for epoch in tqdm(range(1, n_epoch+1)):
         ind = range(n_nmf)
         if randomize_ord:
@@ -285,7 +294,7 @@ def hnmf_cascade_training(Xs, E, rank, betas, update_rules, n_iters, n_stepS=100
 
             if return_costs:
                 S, A, H, c, _ = nnfachnmf.hnmf(Xs[step], rank, E, init="custom", S_0=Sinit, A_0=Ainit, V_0=Hinit, n_iter_max=n_iters[step], n_stepS=n_stepS, n_stepV=n_stepH, tol=1e-6, update_rule=update_rules[step],
-                                    beta=betas[step], sparsity_coefficients=sparsity_coefficients, fixed_modes=fixed_modes, normalize=normalize, update_order=update_order, verbose=verbose, return_costs=True, deterministic=deterministic)
+                                    beta=betas[step], sparsity_coefficients=sparsity_coefficients, fixed_modes=fixed_modes, normalize=normalize, update_order=update_order, verbose=verbose, return_costs=True, deterministic=deterministic, seed=seed)
                 costs[step].append(c)
                 Ss.append(S)
                 As.append(A)
@@ -293,7 +302,7 @@ def hnmf_cascade_training(Xs, E, rank, betas, update_rules, n_iters, n_stepS=100
                 Hs.append(H)
             else:
                 S, A, H = nnfachnmf.hnmf(Xs[step], rank, E, init="custom", S_0=Sinit, A_0=Ainit, V_0=Hinit, n_iter_max=n_iters[step], n_stepS=n_stepS, n_stepV=n_stepH, tol=1e-6, update_rule=update_rules[step],
-                                    beta=betas[step], sparsity_coefficients=sparsity_coefficients, fixed_modes=fixed_modes, normalize=normalize, update_order=update_order, verbose=verbose, return_costs=False, deterministic=deterministic)
+                                    beta=betas[step], sparsity_coefficients=sparsity_coefficients, fixed_modes=fixed_modes, normalize=normalize, update_order=update_order, verbose=verbose, return_costs=False, deterministic=deterministic, seed=seed)
                 Ss.append(S)
                 As.append(A)
                 Hs.append(H)
@@ -379,7 +388,7 @@ def pf2_scaled_random_init(Xs, rank, random_state=None):
     return A, B_is, C
 
 def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=100, C_spar_coeff=0.01, pf2_constr=True,
-                        verbose=-5, return_costs=True, randomize_ord=True, deterministic=True, A_inner_n_iter_max=50, B_inner_n_iter_max=5, C_inner_n_iter_max=50, epsilon=0.0):
+                        verbose=-5, return_costs=True, randomize_ord=True, deterministic=True, A_inner_n_iter_max=50, B_inner_n_iter_max=5, C_inner_n_iter_max=50, epsilon=0.0, seed=0):
     """
     Parameters :
     ------------
@@ -402,9 +411,7 @@ def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=10
     A_s = []
     C_s = []
     weights_s = []
-    if deterministic:
-        seed = 0
-    else:
+    if not deterministic:
         rng = np.random.default_rng()
         seed = rng.bit_generator.seed_seq.entropy
 
@@ -420,7 +427,7 @@ def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=10
 
     # Visit order : own generator, independent of the global seeds (reset by every deterministic nmf/ssnmf call), so that the order
     # changes from one epoch to the next while being the same, epoch by epoch, from one deterministic run to another.
-    order_rng = random.Random(0 if deterministic else None)
+    order_rng = random.Random(seed if deterministic else None)
     for epoch in tqdm(range(1, n_epoch+1)):
         ind = range(n_pf2)
         if randomize_ord:
@@ -527,7 +534,7 @@ def pf2_cascade_training(Xs, rank, betas, n_iters=1, A_0=0, B_is_0=0, n_epoch=10
     return weights_s, A_s, B_is_s, C_s, t
 
 def pf2nmf_cascade_training(Xs, rank, betas, update_rules, n_iters=1, W_is_0=0, n_epoch=100, n_tr_epoch=100, n_te_epoch=30, C_spar_coeff=0.01,
-                        verbose=False, update_order="WH", randomize_ord=True, conc_mode3=False, deterministic=True, return_errors=False, i_rec=0):
+                        verbose=False, update_order="WH", randomize_ord=True, conc_mode3=False, deterministic=True, return_errors=False, i_rec=0, seed=0):
     """
     Cascade of parafac2_nmf over the samples Xs (each sample being a list of representations), the dictionnaries W_i being carried from one sample to the next.
     i_rec : index of the representation whose dictionnary is normalized in parafac2_nmf (the other ones are not normalized).
@@ -541,9 +548,7 @@ def pf2nmf_cascade_training(Xs, rank, betas, update_rules, n_iters=1, W_is_0=0, 
     n_pf2 = len(Xs)
     W_is_s = []
     H_s = []
-    if deterministic:
-        seed = 0
-    else:
+    if not deterministic:
         rng = np.random.default_rng()
         seed = rng.bit_generator.seed_seq.entropy
 
@@ -561,7 +566,7 @@ def pf2nmf_cascade_training(Xs, rank, betas, update_rules, n_iters=1, W_is_0=0, 
 
     # Visit order : own generator, independent of the global seeds (reset by every deterministic nmf/ssnmf call), so that the order
     # changes from one epoch to the next while being the same, epoch by epoch, from one deterministic run to another.
-    order_rng = random.Random(0 if deterministic else None)
+    order_rng = random.Random(seed if deterministic else None)
     for epoch in tqdm(range(1, n_epoch+1)):
         ind = range(n_pf2)
         if randomize_ord:
@@ -596,7 +601,7 @@ def pf2nmf_cascade_training(Xs, rank, betas, update_rules, n_iters=1, W_is_0=0, 
 
             #We start by fitting C to the irec representation
             _, H, c, _ = nnfacnmf.nmf(X_reps[i_rec], rank, init="custom", U_0=W_is_init[i_rec], V_0=tl.transpose(C_init), n_iter_max=n_iters[step], n_stepU=100, n_stepV=100, tol=1e-6, update_rule=update_rules[step],
-                                                beta=betas[step], sparsity_coefficients=[0.0, C_spar_coeff], fixed_modes=[1,0], normalize=[True, False], update_order=update_order, verbose=verbose, return_costs=True, deterministic=deterministic)
+                                                beta=betas[step], sparsity_coefficients=[0.0, C_spar_coeff], fixed_modes=[1,0], normalize=[True, False], update_order=update_order, verbose=verbose, return_costs=True, deterministic=deterministic, seed=seed)
             costs[step].append(c)
             C_init = H
             W_s = []
@@ -604,7 +609,7 @@ def pf2nmf_cascade_training(Xs, rank, betas, update_rules, n_iters=1, W_is_0=0, 
             for k in range(n_reps):
 
                 W, H, c, _ = nnfacnmf.nmf(X_reps[k], rank, init="custom", U_0=W_is_init[k], V_0=C_init, n_iter_max=n_iters[step], n_stepU=100, n_stepV=100, tol=1e-6, update_rule=update_rules[step],
-                                                    beta=betas[step], sparsity_coefficients=[0.0, C_spar_coeff], fixed_modes=[0,0], normalize=[True, False], update_order="UV", verbose=verbose, return_costs=True, deterministic=deterministic)
+                                                    beta=betas[step], sparsity_coefficients=[0.0, C_spar_coeff], fixed_modes=[0,0], normalize=[True, False], update_order="UV", verbose=verbose, return_costs=True, deterministic=deterministic, seed=seed)
                 costs[step].append(c)
                 W_s.append(W)
                 C_init = H
@@ -623,7 +628,7 @@ def pf2nmf_cascade_training(Xs, rank, betas, update_rules, n_iters=1, W_is_0=0, 
 """ ---------TESTING PROCEDURES---------- """
 
 def nmf_cascade_testing(Xs, W_casc, rank, betas, update_rules, n_iters,  n_stepH=100, Hs_init=None,
-                verbose=False, return_costs=False, sparsity_coefficient=0.0, normalize=False, deterministic=True):
+                verbose=False, return_costs=False, sparsity_coefficient=0.0, normalize=False, deterministic=True, seed=0):
     """
     Parameters :
     ------------
@@ -640,6 +645,7 @@ def nmf_cascade_testing(Xs, W_casc, rank, betas, update_rules, n_iters,  n_stepH
         sparsity_coefficient : the sparsity coefficient for H updates in the NMFs computed.
         normalize : whether or not H matrices are normalized through the NMFs.
         deterministic : boolean indicating if the nmfs are deterministics or not.
+        seed : int, seed of the random initialisations and of the visit order when deterministic (different seeds = different runs).
     """
     Hs = []
     n_nmf = len(Xs)
@@ -653,6 +659,8 @@ def nmf_cascade_testing(Xs, W_casc, rank, betas, update_rules, n_iters,  n_stepH
         n_iters = [n_iters for _ in range(n_nmf)] 
 
     t = time.time()
+    if deterministic:
+        np.random.seed(seed)  # random inits of H (each nmf call then reseeds with seed)
     for i in tqdm(range(n_nmf)):
         X = Xs[i]
 
@@ -663,12 +671,12 @@ def nmf_cascade_testing(Xs, W_casc, rank, betas, update_rules, n_iters,  n_stepH
 
         if return_costs:
             _, H, c, _ = nnfacnmf.nmf(X, rank, init="custom", U_0=W_casc, V_0=H_0, n_iter_max=n_iters[i], n_stepV=n_stepH, update_rule=update_rules[i], beta=betas[i],
-                            sparsity_coefficients=[0.0, sparsity_coefficient], fixed_modes=[1,0], normalize=[False, normalize], verbose=verbose, return_costs=True, deterministic=deterministic)
+                            sparsity_coefficients=[0.0, sparsity_coefficient], fixed_modes=[1,0], normalize=[False, normalize], verbose=verbose, return_costs=True, deterministic=deterministic, seed=seed)
             Hs.append(H)
             costs.append(c)
         else :
             _, H = nnfacnmf.nmf(X, rank, init="custom", U_0=W_casc, V_0=H_0, n_iter_max=n_iters[i], n_stepV=n_stepH, update_rule=update_rules[i], beta=betas[i],
-                                        sparsity_coefficients=[0.0, sparsity_coefficient], fixed_modes=[1,0], normalize=[False, normalize], verbose=verbose, return_costs=False, deterministic=deterministic)
+                                        sparsity_coefficients=[0.0, sparsity_coefficient], fixed_modes=[1,0], normalize=[False, normalize], verbose=verbose, return_costs=False, deterministic=deterministic, seed=seed)
             Hs.append(H)
 
     t = time.time() - t
